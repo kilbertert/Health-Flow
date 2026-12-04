@@ -5,6 +5,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from app.service.product_advisor_i18n import BUNDLES
+
 MallStatus = Literal["linked", "empty", "unconfigured", "unavailable"]
 Message = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
@@ -39,10 +41,11 @@ class AdvisorProductResponse(BaseModel):
 
 
 class AdvisorCatalogResponse(BaseModel):
+    locale: str = "zh-CN"
     brand_title: str = "CARECON"
-    assistant_title: str = "营养选购助手"
-    model_label: str = "商品资料检索"
-    disclaimer: str = "回复供选购参考，不构成医疗诊断或治疗建议，请勿输入个人信息。"
+    assistant_title: str = BUNDLES["zh-CN"].assistant_title
+    model_label: str = BUNDLES["zh-CN"].fallback_model_label
+    disclaimer: str = BUNDLES["zh-CN"].disclaimer
     quick_prompts: list[str] = Field(default_factory=list)
     products: list[AdvisorProductResponse]
     mall_status: MallStatus
@@ -54,12 +57,14 @@ class AdvisorHistoryMessage(BaseModel):
 
 
 class AdvisorChatRequest(BaseModel):
+    lang: str | None = Field(default=None, max_length=32)
     message: Message
     history: list[AdvisorHistoryMessage] = Field(default_factory=list, max_length=12)
     product_key: Message | None = None
 
 
 class AdvisorChatResponse(BaseModel):
+    locale: str = "zh-CN"
     reply: str
     model_label: str
     source_mode: Literal["llm", "catalog_fallback"]
