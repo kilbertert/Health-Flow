@@ -221,16 +221,126 @@ def _labels_request(settings: Settings, wanted: tuple[tuple[str, str], ...]) -> 
     return path, body
 
 
-def _goods_request(settings: Settings) -> tuple[str, dict[str, object]]:
+def _goods_request(settings: Settings, current: int = 1) -> tuple[str, dict[str, object]]:
     """无标签时的 (路径, 请求体)：#167 那条只读端点，行为一字不变。"""
     body: dict[str, object] = {
         "appId": settings.MALL_WEBAPI_APP_ID.strip(),
         "timeStamp": int(time.time() * 1000),
-        "current": 1,
+        "current": current,
         "size": settings.MALL_WEBAPI_PAGE_SIZE,
     }
     body["sign"] = sign_payload(body, settings.MALL_WEBAPI_APP_SECRET.strip())
     return settings.MALL_WEBAPI_GOODS_PATH, body
+
+
+async def _read_page(settings: Settings, path: str, body: dict[str, object]) -> dict:
+    url = settings.MALL_WEBAPI_BASE_URL.strip().rstrip("/") + path
+    headers = {
+        "Content-Type": "application/json",
+        "tenant-id": settings.MALL_WEBAPI_TENANT_ID.strip(),
+        "mall-app-id": settings.MALL_WEBAPI_APP_ID.strip(),
+    }
+    try:
+        async with httpx.AsyncClient(timeout=settings.MALL_WEBAPI_TIMEOUT_SECONDS) as client:
+            response = await client.post(url, json=body, headers=headers)
+    except httpx.HTTPError as exc:
+        logger.warning("商城只读端点不可达：%s", type(exc).__name__)
+        raise MallGoodsError("商城读取失败") from None
+
+    if response.status_code != 200:
+        logger.warning("商城只读端点返回 HTTP %s", response.status_code)
+        raise MallGoodsError("商城读取失败")
+    try:
+        payload = response.json()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        # 非 UTF-8 字节同样走降级：这是"商城返回了读不懂的东西"，不是本服务的错误。
+        # 漏掉 UnicodeDecodeError 会让它穿透到 500，而不是返回"暂无推荐"。
+        logger.warning("商城只读端点返回非 JSON")
+        raise MallGoodsError("商城读取失败") from None
+
+    code = payload.get("code") if isinstance(payload, dict) else None
+    if code != 0:
+        # 商城把签名/租户/应用类错误放在 code + msg 里，均为 200。这里只记 code，
+        # 不记 msg（msg 可能带调用参数），也不把细节透给患者。
+        logger.warning("商城只读端点返回业务错误 code=%s", code)
+        raise MallGoodsError("商城读取失败")
+
+    return payload
+
+
+async def _read_public_catalog_page(settings: Settings, page: int) -> dict:
+    base = settings.ADVISOR_MALL_PUBLIC_BASE_URL.strip().rstrip("/")
+    path = settings.ADVISOR_MALL_PUBLIC_GOODS_PATH.strip() or "/mallapi/goodsspu/page"
+    url = f"{base}{path}"
+    headers = {
+        "Accept": "application/json",
+        "tenant-id": settings.ADVISOR_MALL_PUBLIC_TENANT_ID.strip(),
+        "client-type": "H5",
+    }
+    params = {"current": page, "size": settings.MALL_WEBAPI_PAGE_SIZE}
+    try:
+        async with httpx.AsyncClient(timeout=settings.MALL_WEBAPI_TIMEOUT_SECONDS) as client:
+            response = await client.get(url, params=params, headers=headers)
+    except httpx.HTTPError as exc:
+        logger.warning("商城公开商品目录不可达：%s", type(exc).__name__)
+        raise MallGoodsError("商城读取失败") from None
+
+    if response.status_code != 200:
+        logger.warning("商城公开商品目录返回 HTTP %s", response.status_code)
+        raise MallGoodsError("商城读取失败")
+    try:
+        payload = response.json()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        logger.warning("商城公开商品目录返回非 JSON")
+        raise MallGoodsError("商城读取失败") from None
+
+    code = payload.get("code") if isinstance(payload, dict) else None
+    if code != 0:
+        logger.warning("商城公开商品目录返回业务错误 code=%s", code)
+        raise MallGoodsError("商城读取失败")
+    data = payload.get("data")
+    if isinstance(data, dict):
+        records = data.get("records")
+        if records is None or isinstance(records, list):
+            return {"data": records}
+        raise MallGoodsError("商城公开商品目录格式无效")
+    if data is None or isinstance(data, list):
+        return {"data": data}
+    raise MallGoodsError("商城公开商品目录格式无效")
+
+
+async def fetch_catalog_goods(*, settings: Settings | None = None) -> tuple[tuple[MallGoodsItem, ...], str]:
+    """商品顾问读取全目录；不把报告的标签条件带到这里。"""
+    settings = settings or get_settings()
+    use_public = bool(
+        settings.ADVISOR_MALL_PUBLIC_BASE_URL.strip() and settings.ADVISOR_MALL_PUBLIC_TENANT_ID.strip()
+    )
+    if not use_public and not settings.mall_webapi_configured:
+        return (), "unconfigured"
+    if settings.MALL_WEBAPI_PAGE_SIZE < 1:
+        return (), "unavailable"
+    items: list[MallGoodsItem] = []
+    seen: set[str] = set()
+    page = 1
+    try:
+        while True:
+            if use_public:
+                payload = await _read_public_catalog_page(settings, page)
+            else:
+                payload = await _read_page(settings, *_goods_request(settings, page))
+            batch = parse_items(payload)
+            # parse_items 为历史调用者宽容地转换 id；详情链接不能接受 null 等非标识符。
+            for raw, item in zip(payload["data"] or [], batch, strict=True):
+                if type(raw.get("id")) not in (int, str) or not item.id.strip() or item.id in seen:
+                    raise MallGoodsError("商城商品标识缺失、重复或分页未推进")
+                seen.add(item.id)
+                items.append(item)
+            if len(batch) < settings.MALL_WEBAPI_PAGE_SIZE:
+                return tuple(items), "ok"
+            page += 1
+    except (MallGoodsError, httpx.InvalidURL):
+        logger.warning("商城商品目录读取失败")
+        return (), "unavailable"
 
 
 async def fetch_goods(
@@ -263,41 +373,10 @@ async def fetch_goods(
     else:
         path, body = _goods_request(settings)
 
-    url = settings.MALL_WEBAPI_BASE_URL.strip().rstrip("/") + path
-    headers = {
-        "Content-Type": "application/json",
-        "tenant-id": settings.MALL_WEBAPI_TENANT_ID.strip(),
-        "mall-app-id": settings.MALL_WEBAPI_APP_ID.strip(),
-    }
     try:
-        async with httpx.AsyncClient(timeout=settings.MALL_WEBAPI_TIMEOUT_SECONDS) as client:
-            response = await client.post(url, json=body, headers=headers)
-    except httpx.HTTPError as exc:
-        logger.warning("商城只读端点不可达：%s", type(exc).__name__)
-        return MallGoodsResult(items=(), reason="mall_unavailable")
-
-    if response.status_code != 200:
-        logger.warning("商城只读端点返回 HTTP %s", response.status_code)
-        return MallGoodsResult(items=(), reason="mall_unavailable")
-    try:
-        payload = response.json()
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        # 非 UTF-8 字节同样走降级：这是"商城返回了读不懂的东西"，不是本服务的错误。
-        # 漏掉 UnicodeDecodeError 会让它穿透到 500，而不是返回"暂无推荐"。
-        logger.warning("商城只读端点返回非 JSON")
-        return MallGoodsResult(items=(), reason="mall_unavailable")
-
-    code = payload.get("code") if isinstance(payload, dict) else None
-    if code != 0:
-        # 商城把签名/租户/应用类错误放在 code + msg 里，均为 200。这里只记 code，
-        # 不记 msg（msg 可能带调用参数），也不把细节透给患者。
-        logger.warning("商城只读端点返回业务错误 code=%s", code)
-        return MallGoodsResult(items=(), reason="mall_unavailable")
-
-    try:
-        items = parse_items(payload)
-    except MallGoodsError:
-        logger.warning("商城只读端点返回结构无法解析")
+        items = parse_items(await _read_page(settings, path, body))
+    except MallGoodsError as exc:
+        logger.warning("商城只读请求失败：%s", exc)
         return MallGoodsResult(items=(), reason="mall_unavailable")
 
     # **带标签查询时不再本地筛。** 命中集合由商城的标签查询给出，那是权威；本地那份
