@@ -21,6 +21,8 @@ Status: Accepted
    `app/service/product_advisor_catalog.py` 忠实承载 CARECON 六款商品资料（含原资料差异与计量基准说明），按优先级联动商城在售商品：先读显式运营映射（`ADVISOR_MALL_SPU_MAP` / `ADVISOR_MALL_SPU_MAP_PATH`），再按精确商品名与已知别名（如 `悦龄焕活胶囊` 对应 `CARECON 女性全面抗衰胶囊`）做唯一无歧义匹配；多候选歧义时不绑定。未匹配的实时在售商城商品作为 `mall_live` 条目追加进目录。仅当 `mall_linked=True` 且 `mall_spu_id` 非空时产出 `detail_path="/shopPackage/pages/goods/goods-detail/index?id=<spu_id>"`。
 4. **LLM 结构化推荐经服务端目录二次校验，不可用时安全降级为确定性资料检索。**
    `app/service/product_advisor.py` 要求模型输出结构化 `recommended_product_keys`，服务端仅保留真实存在于当前目录中的键，防止模型幻觉编造商品或价格；未配置模型密钥、超时或返回非法结构时降级为确定性商品资料检索（`source_mode="catalog_fallback"`），确保对话链路与合规边界始终可用。
+5. **遵循 BCP 47 与 RFC 9110 §12.5.4 的轻量多语言（i18n）展示层。**
+   `app/service/product_advisor_i18n.py` 以零外部依赖维护 `zh-CN` / `zh-HK` 文案包与上下文敏感简繁映射：`GET /api/advisor/products`、`GET /api/advisor/products/{product_key}` 支持 `lang` 查询参数及 `Accept-Language` 请求头（响应附带 `Vary: Accept-Language`），`POST /api/advisor/chat` 支持请求体 `lang` 与 `Accept-Language` 回退（显式 `lang` 优先），兼容 `zh-HK` / `zh-TW` / `zh-MO` / `zh-Hant` 统一归一为 `zh-HK`。所有用户输入、历史对话与商城别名均先归一化为简体执行商品匹配、歧义 Fail-Closed 校验与医疗安全守卫，再仅本地化用户可见展示字段与回复文案，绝不改写 `key`、`mall_spu_id`、`detail_path`、价格、库存或已配置的模型名称。
 
 ## Alternatives Considered
 

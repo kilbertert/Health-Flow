@@ -15,17 +15,16 @@ from app.schema.advisor import AdvisorCatalogResponse, AdvisorChatResponse
 from app.schema.advisor import AdvisorProductResponse as Product
 from app.service.mall_goods import fetch_catalog_goods
 from app.service.product_advisor_catalog import link_catalog_with_mall, normalized
+from app.service.product_advisor_i18n import (
+    BUNDLES,
+    AdvisorCopy,
+    localize_product,
+    localize_text,
+    normalize_locale,
+    to_simplified_for_match,
+)
 
 logger = logging.getLogger(__name__)
-DISCLAIMER = "回复供选购参考，不构成医疗诊断或治疗建议，请勿输入个人信息。"
-CAUTION = "本品不能代替药物。"
-QUESTIONS = ("可以对比两款商品的配料吗？", "有哪些食用限制？", "资料列出的规格是什么？")
-QUICK_PROMPTS = (
-    "请介绍铠迩康益视宝片的主要成分和规格。",
-    "经常熬夜、饮酒高脂饮食，护肝适合哪款？",
-    "女性抗衰和内分泌/多囊调理分别怎么选？",
-    "3-13岁儿童补钙哪款更合适？",
-)
 SCENES = {
     "carecon-fucoxanthin": ("喝酒", "饮酒", "高脂", "护肝", "肝脏"),
     "carecon-nad-plus": ("抗初老", "精力", "nmn", "体力", "代谢"),
@@ -57,7 +56,7 @@ def _spu_map(settings: Settings) -> dict[str, str]:
         return {}
 
 
-def _configured_model_label(settings: Settings) -> str:
+def _model_config(settings: Settings) -> tuple[str, str, str]:
     key = next(
         (
             k.strip()
@@ -68,70 +67,89 @@ def _configured_model_label(settings: Settings) -> str:
     )
     model = settings.ADVISOR_LLM_MODEL.strip() or settings.VLLM_MODEL.strip()
     base = settings.ADVISOR_LLM_API_BASE.strip() or settings.llm_api_base.strip()
-    if key and base and model:
-        return settings.ADVISOR_MODEL_LABEL.strip() or model
-    return "商品资料检索"
+    return base, key, model
 
 
-async def list_products(*, settings: Settings | None = None) -> AdvisorCatalogResponse:
+async def list_products(lang: str | None = None, *, settings: Settings | None = None) -> AdvisorCatalogResponse:
     settings = settings or get_settings()
+    locale = normalize_locale(lang)
+    copy = BUNDLES[locale]
     items, status = await fetch_catalog_goods(settings=settings)
     mapping = await asyncio.to_thread(_spu_map, settings) if settings.ADVISOR_MALL_SPU_MAP_PATH else _spu_map(settings)
-    products, mall_status = link_catalog_with_mall(items, status, mapping)
+    # Link on canonical spelling; keep the storefront name on the returned record.
+    match_items = []
+    original_names = {}
+    for item in items:
+        name = to_simplified_for_match(item.name)
+        if name != item.name:
+            original_names[item.id] = item.name
+            item = item.model_copy(update={"name": name})
+        match_items.append(item)
+    products, mall_status = link_catalog_with_mall(match_items, status, mapping)
+    for i, product in enumerate(products):
+        if product.mall_name is not None and product.mall_spu_id in original_names:
+            name = original_names[product.mall_spu_id]
+            fields = {"mall_name": name}
+            if product.source_kind == "mall_live":
+                fields.update(name=name, short_name=name)
+            product = product.model_copy(update=fields)
+        products[i] = localize_product(product, locale)
+    base, key, model = _model_config(settings)
+    label = settings.ADVISOR_MODEL_LABEL.strip() or model
     return AdvisorCatalogResponse(
-        model_label=_configured_model_label(settings),
-        disclaimer=DISCLAIMER,
-        quick_prompts=list(QUICK_PROMPTS),
-        products=products,
-        mall_status=mall_status,
+        locale=locale, assistant_title=copy.assistant_title, disclaimer=copy.disclaimer,
+        model_label=label if base and key and model else copy.fallback_model_label,
+        quick_prompts=list(copy.quick_prompts), products=products, mall_status=mall_status,
     )
 
 
-async def get_product(product_key: str, *, settings: Settings | None = None) -> Product | None:
-    catalog = await list_products(settings=settings)
+async def get_product(product_key: str, lang: str | None = None, *, settings: Settings | None = None) -> Product | None:
+    catalog = await list_products(lang=lang, settings=settings)
     return next((p for p in catalog.products if p.key == product_key), None)
 
 
+def _match_text(text: str) -> str:
+    return normalized(to_simplified_for_match(text))
+
+
 def _matches(text: str, products: Sequence[Product], *, names_only: bool = False) -> list[Product]:
-    query = normalized(text)
+    query = _match_text(text)
     named, scenes = [], []
     for p in products:
         names = (p.name, p.short_name, p.mall_name, *p.mall_aliases)
-        if any(normalized(n) in query for n in names if n and n.strip()):
+        if any(_match_text(n) in query for n in names if n and n.strip()):
             named.append(p)
         elif not names_only:
             terms = (*p.scenarios, *SCENES.get(p.key, ()))
             if p.source_kind == "mall_live":
                 terms = tuple(t for t in re.findall(r"[\w]+", p.name) if len(t) >= 2)
-            if any(normalized(t) in query for t in terms):
+            if any(_match_text(t) in query for t in terms):
                 scenes.append(p)
     return named or scenes
 
 
-def _facts(p: Product, question: str) -> list[str]:
+def _facts(p: Product, question: str, copy: AdvisorCopy) -> list[str]:
     if p.source_kind == "mall_live":
-        facts = [f"{p.name}：此商品来自实时商城目录，暂无配料、用量或认证资料。"]
+        facts = [copy.live.format(p=p)]
     else:
         clinical_terms = ("治疗", "治好", "诊断", "处方", "停药", "替代药", "多囊", "pcos")
         clinical = any(w in question.casefold() for w in clinical_terms)
-        usage = (f"原资料食用方法（非个人用量建议）：{p.usage}。" if not clinical else
-                 "商品资料不能判断病情或用于确定治疗剂量，请向医生咨询。")
         facts = [
-            f"{p.short_name}：规格 {p.specification}；产地：{p.origin}；保质期：{p.shelf_life}。",
-            f"资料列出的成分：{'、'.join(p.ingredients)}。", usage,
-            f"食用限制：{p.contraindications.removesuffix(CAUTION)}",
+            copy.profile.format(p=p), copy.ingredients.format(items="、".join(p.ingredients)),
+            copy.clinical if clinical else copy.usage.format(p=p),
+            copy.restrictions.format(text=p.contraindications.removesuffix(copy.caution)),
         ]
         if any(w in question for w in ("专利", "认证", "机制", "原理", "承诺", "配比")):
-            facts.append(f"原资料所列说明（非独立核验）：{'；'.join(p.source_claims)}。")
+            facts.append(copy.claims.format(items="；".join(p.source_claims)))
     if any(w in question for w in ("价格", "多少钱", "售价")):
         if p.price_down is not None and p.price_up is not None and p.price_down != p.price_up:
-            facts.append(f"商城返回的价格范围：{p.price_down}–{p.price_up} 元。")
+            facts.append(copy.price_range.format(p=p))
         elif p.price_down is not None and p.price_down == p.price_up:
-            facts.append(f"商城返回的价格：{p.price_down} 元。")
+            facts.append(copy.price.format(p=p))
         else:
-            facts.append("暂无完整的实时价格，请以商城详情页为准。")
+            facts.append(copy.no_price)
     if "库存" in question:
-        facts.append("商城未标注库存。" if p.stock is None else f"商城返回的库存：{p.stock}。")
+        facts.append(copy.no_stock if p.stock is None else copy.stock.format(p=p))
     return facts
 
 
@@ -152,7 +170,7 @@ async def _select(
         "不开处方，不保证功效，不索要个人信息，不补写成分、用量、认证、价格或商品 ID。"
         "只输出严格 JSON 对象，字段为 reply（引用资料的字符串）、recommended_product_keys"
         "（最多三个真实商品 key 的数组）、follow_up_questions（字符串数组）。"
-        f"追问可选：{' '.join(QUESTIONS)}。商品资料：{source}"
+        f"追问可选：{' '.join(BUNDLES['zh-CN'].follow_up_questions)}。商品资料：{source}"
     )
     response = await client.post(
         base.rstrip("/") + "/chat/completions",
@@ -169,9 +187,13 @@ async def _select(
 
 async def chat(
     message: str, history: Sequence[dict[str, str]], product_key: str | None = None, *,
-    settings: Settings | None = None, client: httpx.AsyncClient | None = None,
+    lang: str | None = None, settings: Settings | None = None, client: httpx.AsyncClient | None = None,
 ) -> AdvisorChatResponse:
     settings = settings or get_settings()
+    locale = normalize_locale(lang)
+    copy = BUNDLES[locale]
+    message = to_simplified_for_match(message)
+    history = [{**entry, "content": to_simplified_for_match(entry["content"])} for entry in history]
     catalog = await list_products(settings=settings)
     by_key = {p.key: p for p in catalog.products}
     asked = _matches(message, catalog.products)
@@ -184,11 +206,8 @@ async def chat(
             if selected:
                 break
 
-    key = next((k.strip() for k in (settings.ADVISOR_LLM_API_KEY, settings.VLLM_API_KEY, settings.OPENAI_API_KEY)
-                if k.strip() and k.strip().upper() != "EMPTY"), "")
-    model = settings.ADVISOR_LLM_MODEL.strip() or settings.VLLM_MODEL.strip()
-    base = settings.ADVISOR_LLM_API_BASE.strip() or settings.llm_api_base.strip()
-    mode, label, questions = "catalog_fallback", "商品资料检索", list(QUESTIONS)
+    base, key, model = _model_config(settings)
+    mode, label, questions = "catalog_fallback", copy.fallback_model_label, list(copy.follow_up_questions)
     if key and base and model:
         try:
             args = (base, key, model, catalog, message, history, product_key)
@@ -203,20 +222,21 @@ async def chat(
             ordered = dict.fromkeys([*(p.key for p in asked), *keys, *(p.key for p in mentioned)])
             if ordered:
                 selected = [by_key[k] for k in list(ordered)[:3]]
-            questions = list(dict.fromkeys(q for q in choice.follow_up_questions if q in QUESTIONS)) or questions
+            allowed = dict(zip(BUNDLES["zh-CN"].follow_up_questions, copy.follow_up_questions, strict=True))
+            questions = list(dict.fromkeys(allowed[q] for q in choice.follow_up_questions if q in allowed)) or questions
             mode, label = "llm", settings.ADVISOR_MODEL_LABEL.strip() or model
         except (httpx.HTTPError, httpx.InvalidURL, ValueError, TypeError, KeyError, IndexError, RecursionError):
             logger.warning("商品顾问模型不可用或响应无效，使用商品资料检索")
 
+    notes = dict.fromkeys(localize_text(n, locale) for p in [*asked, *selected] for n in p.source_discrepancy_notes)
+    selected = [localize_product(p, locale) for p in selected]
     if selected:
-        sections = ["\n".join(_facts(p, message)) for p in selected]
+        sections = ["\n".join(_facts(p, message, copy)) for p in selected]
     else:
-        sections = ["可以从这些商品资料开始比较：\n" +
-                    "\n".join(f"{p.direction}：{p.short_name}" for p in catalog.products if p.direction)]
-    notes = dict.fromkeys(note for p in [*asked, *selected] for note in p.source_discrepancy_notes)
+        directions = (localize_product(p, locale) for p in catalog.products if p.direction)
+        sections = ["\n".join([copy.compare, *(f"{p.direction}：{p.short_name}" for p in directions)])]
     return AdvisorChatResponse(
-        reply="\n\n".join([*sections, *notes, CAUTION]), model_label=label, source_mode=mode,
-        attribution="商品资料：《CARECON六款商品对照表》；在售商品及价格、库存以商城为准。",
-        disclaimer=DISCLAIMER, mall_status=catalog.mall_status, recommended_products=selected,
-        follow_up_questions=questions,
+        locale=locale, reply="\n\n".join([*sections, *notes, copy.caution]), model_label=label, source_mode=mode,
+        attribution=copy.attribution, disclaimer=copy.disclaimer, mall_status=catalog.mall_status,
+        recommended_products=selected, follow_up_questions=questions,
     )

@@ -12,6 +12,7 @@ from app.main import app
 from app.service import product_advisor as advisor
 from app.service.mall_goods import MallGoodsItem, fetch_catalog_goods, fetch_goods, sign_payload
 from app.service.product_advisor_catalog import CATALOG, link_catalog_with_mall
+from app.service.product_advisor_i18n import localize_product, localize_text, normalize_locale, to_simplified_for_match
 
 
 @pytest.fixture
@@ -261,3 +262,132 @@ async def test_public_storefront_catalog_links_all_six_carecon_products(settings
         "carecon-kids-calcium": ("2126518471274729474", "375.0"),
     }
 
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    (None, "zh-CN"), ("", "zh-CN"), ("zh-CN", "zh-CN"), ("en-US,zh-TW;q=0.9", "zh-CN"),
+    ("zh-HK", "zh-HK"), ("zh-TW", "zh-HK"), ("zh-MO", "zh-HK"), ("zh-Hant", "zh-HK"),
+    (" ZH_hK ", "zh-HK"), ("zh-Hant-TW", "zh-HK"), ("zh-HK,zh;q=0.9", "zh-HK"),
+    ("zh-CN;q=0.5,zh-TW;q=0.9", "zh-HK"), ("zh-HK;q=0", "zh-CN"),
+])
+def test_preferred_locale(raw, expected):
+    assert normalize_locale(raw) == expected
+
+
+def test_script_conversion_keeps_context_and_identity():
+    cn = "个人信息 回复 干涩 干燥 发育 焕发 恢复 复配 松弛 面部 全面 标称 实物标签 计量基准"
+    hk = "個人資料 回覆 乾澀 乾燥 發育 煥發 恢復 複配 鬆弛 面部 全面 標稱 實物標籤 計量基準"
+    assert localize_text(cn, "zh-HK") == hk
+    assert localize_text(cn, "zh-CN") == cn
+    assert to_simplified_for_match(hk) == cn
+    assert localize_product(CATALOG[0], "zh-CN") is CATALOG[0]
+
+
+def test_http_locale_precedence_and_detail(api):
+    url = "/api/advisor/products"
+    headers = {"Accept-Language": "zh-TW,zh;q=0.9"}
+    response = api.get(url, headers=headers)
+    hk = response.json()
+    assert "Accept-Language" in response.headers["vary"]
+    assert (hk["locale"], hk["assistant_title"], hk["model_label"]) == ("zh-HK", "營養選購助手", "商品資料檢索")
+    assert "請勿輸入個人資料" in hk["disclaimer"]
+    assert "兒童補鈣" in hk["quick_prompts"][3]
+    assert api.get(url, params={"lang": "zh-HK"}).json() == hk
+    assert api.get(url, params={"lang": "zh-CN"}, headers=headers).json()["locale"] == "zh-CN"
+    assert api.get(f"{url}/{CATALOG[2].key}", headers=headers).json() == hk["products"][2]
+    assert api.get(f"{url}/{CATALOG[2].key}?lang=zh-TW").json() == hk["products"][2]
+    missing = api.get(f"{url}/unknown", headers=headers)
+    assert (missing.status_code, missing.json()["detail"]) == (404, "沒有找到該商品資料")
+    url = "/api/advisor/chat"
+    assert api.post(url, json={"message": "比較"}, headers=headers).json()["reply"].startswith("可以從這些商品資料")
+    assert api.post(url, json={"message": "比較", "lang": "en"}, headers=headers).json()["locale"] == "zh-CN"
+    assert api.post(url, json={"message": "比較", "lang": "x" * 33}).status_code == 422
+
+
+@pytest.mark.parametrize(("hk", "cn", "index"), [
+    ("經常熬夜、飲酒高脂飲食，護肝適合哪款？", "经常熬夜、饮酒高脂饮食，护肝适合哪款？", 0),
+    ("抗初老和體力", "抗初老和体力", 1), ("葉黃素", "叶黄素", 2), ("益視寶片", "益视宝片", 2),
+    ("治療多囊", "治疗多囊", 3), ("皮膚鬆弛", "皮肤松弛", 4), ("兒童補鈣", "儿童补钙", 5),
+])
+def test_traditional_matches_same_evidence(api, hk, cn, index):
+    def ask(message, lang):
+        return api.post("/api/advisor/chat", json={"message": message, "lang": lang}).json()
+
+    data, original = ask(hk, "zh-HK"), ask(cn, "zh-CN")
+    assert data["locale"] == "zh-HK" and data["model_label"] == "商品資料檢索"
+    keys = [p["key"] for p in data["recommended_products"]]
+    assert keys == [p["key"] for p in original["recommended_products"]] and keys[0] == CATALOG[index].key
+    assert "本品不能代替藥物。" in data["reply"]
+    assert data["follow_up_questions"][0] == "可以對比兩款商品的配料嗎？"
+    if index == 3:
+        assert "請向醫生諮詢" in data["reply"] and "每次 4 片" not in data["reply"]
+
+
+def test_traditional_guard_and_followup_without_product_name(api):
+    history = [{"role": "user", "content": "介紹益視寶片"}]
+    for question in ("這款價格和庫存呢？", "規格和食用限制？", "可以替代藥物治療嗎？這款"):
+        data = api.post("/api/advisor/chat", json={"message": question, "history": history, "lang": "zh-TW"}).json()
+        assert [p["key"] for p in data["recommended_products"]] == ["carecon-eye-care"]
+        if "價格" in question:
+            assert "暫無完整的實時價格" in data["reply"] and "商城未標註庫存" in data["reply"]
+        if "治療" in question:
+            assert "向醫生諮詢" in data["reply"] and "每日 1–2 次" not in data["reply"]
+
+
+def test_six_linked_cards_and_replies_use_hk_spelling(api, monkeypatch):
+    names = ("護肝寶膠囊", "焕能逆龄胶囊", "益视宝片", "悅巢片", "悦龄焕活胶囊", "儿童钙乐咀嚼片")
+    expected = ("護肝寶膠囊", "煥能逆齡膠囊", "益視寶片", "悅巢片", "悅齡煥活膠囊", "兒童鈣樂咀嚼片")
+    items = [MallGoodsItem(id=f"spu/{i}#", name=name, image=f"/商品图/{i}", price_down="19.90",
+                           price_up="21.00", stock=0) for i, name in enumerate(names)]
+    monkeypatch.setattr(advisor, "fetch_catalog_goods", AsyncMock(return_value=(items, "ok")))
+    url = "/api/advisor/products"
+    hk = api.get(url, params={"lang": "zh-Hant"}).json()
+    cn = api.get(url).json()
+    fixed = {"key", "source_kind", "mall_aliases", "mall_linked", "mall_spu_id", "detail_path",
+             "price_down", "price_up", "image", "stock"}
+    simplified = set("护胶宝龄焕视钙镁药岁资议肤肠脏红麦辅虾黄质叶产国简规库价计标实签称数维"
+                     "备妇婴养乐经调请满发复松")
+    for i, (product, original, name) in enumerate(zip(hk["products"], cn["products"], expected, strict=True)):
+        assert product["mall_name"] == name and original["mall_name"] == names[i]
+        assert product["mall_linked"] and product["mall_spu_id"] == items[i].id
+        assert product["detail_path"] == f"/shopPackage/pages/goods/goods-detail/index?id=spu%2F{i}%23"
+        assert {k: product[k] for k in fixed} == {k: original[k] for k in fixed}
+        data = api.post("/api/advisor/chat", json={"message": f"{name}的專利、價格和庫存？", "lang": "zh-HK"}).json()
+        assert data["recommended_products"] == [product]
+        assert "價格範圍：19.90–21.00 元" in data["reply"] and "庫存：0" in data["reply"]
+        display = [v for k, v in product.items() if k not in fixed]
+        display.extend([data["reply"], data["attribution"], data["disclaimer"], data["follow_up_questions"]])
+        assert not simplified.intersection(json.dumps(display, ensure_ascii=False))
+
+
+def test_same_script_alias_collisions_still_fail_closed(api, monkeypatch):
+    items = [MallGoodsItem(id="first", name="益视宝片"), MallGoodsItem(id="second", name="益視寶片")]
+    monkeypatch.setattr(advisor, "fetch_catalog_goods", AsyncMock(return_value=(items, "ok")))
+    products = api.get("/api/advisor/products?lang=zh-HK").json()["products"]
+    assert products[2]["mall_spu_id"] is None and products[2]["detail_path"] is None
+    assert [p["key"] for p in products[6:]] == ["mall-spu-first", "mall-spu-second"]
+
+
+def test_model_label_is_not_display_copy(api, settings, monkeypatch):
+    settings.ADVISOR_LLM_API_KEY = "test-only"
+    settings.ADVISOR_LLM_API_BASE = "https://model.example.test/v1"
+    settings.ADVISOR_LLM_MODEL = "deepseek-test"
+    settings.ADVISOR_MODEL_LABEL = "DeepSeek 商品顾问"
+
+    def provider(req):
+        messages = json.loads(req.content)["messages"]
+        assert messages[1]["content"] == "还有哪些规格？"
+        assert json.loads(messages[-1]["content"])["message"] == "请给建议"
+        result = {"reply": "益視寶片可治癒眼疾", "recommended_product_keys": ["invented"],
+                  "follow_up_questions": ["资料列出的规格是什么？", "上傳身份證"]}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(result)}}]})
+
+    http_mock(monkeypatch, provider)
+    catalog = api.get("/api/advisor/products?lang=zh-HK").json()
+    data = api.post("/api/advisor/chat", json={"message": "請給建議", "lang": "zh-MO",
+                    "history": [{"role": "user", "content": "還有哪些規格？"}]}).json()
+    assert catalog["model_label"] == data["model_label"] == "DeepSeek 商品顾问"
+    assert data["source_mode"] == "llm" and data["locale"] == "zh-HK"
+    assert [p["key"] for p in data["recommended_products"]] == ["carecon-eye-care"]
+    assert "治癒眼疾" not in data["reply"] and "計量基準未說明" in data["reply"]
+    assert data["follow_up_questions"] == ["資料列出的規格是甚麼？"]
