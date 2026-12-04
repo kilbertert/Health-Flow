@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     VLLM_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
     OPENAI_RESPONSES_URL: str = ""
+
+    ADVISOR_LLM_API_BASE: str = ""
+    ADVISOR_LLM_API_KEY: str = ""
+    ADVISOR_LLM_MODEL: str = ""
+    ADVISOR_MODEL_LABEL: str = ""
+    ADVISOR_LLM_TIMEOUT_SECONDS: float = 25.0
+    ADVISOR_MALL_SPU_MAP: str = ""
+    ADVISOR_MALL_SPU_MAP_PATH: str = ""
     # 视觉抽取的**输出**预算。报告页要逐行转录观测项、每项还带 bbox 与原文片段，
     # 一页的 JSON 轻松上 4k token。8192 会把输出截断在 JSON 中间——解析失败后
     # 报的是「VLM 未返回 JSON」，看起来像模型不配合，实际是预算不够。

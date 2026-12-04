@@ -194,8 +194,9 @@ async def readiness_check():
     }
 
 
-from app.api import auth, report
+from app.api import advisor, auth, report
 
+app.include_router(advisor.router, prefix="/api/advisor", tags=["Advisor"])
 app.include_router(auth.router, prefix="/api/auth", tags=["Account"])
 app.include_router(report.router, prefix="/api/health", tags=["Report"])
 
