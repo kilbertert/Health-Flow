@@ -15,8 +15,8 @@ Status: Accepted
 
 1. **独立挂载 `/api/advisor` 路由组，不解冻 `/api/health/chat`。**
    新增 `GET /api/advisor/products`、`GET /api/advisor/products/{product_key}` 与 `POST /api/advisor/chat` 三个无状态端点：不落库个人健康信息、不写入体检报告或同意流水，也不影响 `tests/test_scope.py` 冻结路由守卫。
-2. **复用 `app/service/mall_goods.py` 签名通道提供只读全量目录读取 `fetch_catalog_goods()`。**
-   原有 `fetch_goods()` 对体检报告推荐的按标签取货与空原因语义保持不变；新增 `fetch_catalog_goods()` 复用同一份签名与解析逻辑读取当前租户在售商品列表，由商城自身负责可售性过滤。
+2. **复用 `app/service/mall_goods.py` 提供只读全量目录读取 `fetch_catalog_goods()`，并支持顾问独立的商城租户公开目录源。**
+   原有 `fetch_goods()` 对体检报告推荐的按标签取货与空原因语义保持不变；新增 `fetch_catalog_goods()` 在未单独配置 `ADVISOR_MALL_PUBLIC_*` 时复用既有 WebAPI 签名通道读取全量在售商品；当同一 `health-flow` 实例同时服务多租户商城（例如 `hstclub.com` 体检报告推荐走 `MALL_WEBAPI_*`，而 `lkf.h5.mall.qushiyun.com` 的 CARECON 顾问需读取另一租户 `1919664849819013120` 在售商品）时，可通过 `ADVISOR_MALL_PUBLIC_BASE_URL` 与 `ADVISOR_MALL_PUBLIC_TENANT_ID` 独立读取该商城租户的公开商品列表（`/mallapi/goodsspu/page`），仍由商城负责可售性过滤且不干扰既有体检报告推荐租户。
 3. **Fail-Closed 确定性商品联动，绝不猜测或伪造 `mall_spu_id`。**
    `app/service/product_advisor_catalog.py` 忠实承载 CARECON 六款商品资料（含原资料差异与计量基准说明），按优先级联动商城在售商品：先读显式运营映射（`ADVISOR_MALL_SPU_MAP` / `ADVISOR_MALL_SPU_MAP_PATH`），再按精确商品名与已知别名（如 `悦龄焕活胶囊` 对应 `CARECON 女性全面抗衰胶囊`）做唯一无歧义匹配；多候选歧义时不绑定。未匹配的实时在售商城商品作为 `mall_live` 条目追加进目录。仅当 `mall_linked=True` 且 `mall_spu_id` 非空时产出 `detail_path="/shopPackage/pages/goods/goods-detail/index?id=<spu_id>"`。
 4. **LLM 结构化推荐经服务端目录二次校验，不可用时安全降级为确定性资料检索。**

@@ -214,3 +214,50 @@ def test_explicit_product_history_and_price(api):
     assert api.post("/api/advisor/chat", json=request).json()["recommended_products"][0]["key"] == "carecon-inositol"
     medical = api.post("/api/advisor/chat", json={"message": "如何治疗多囊？"}).json()["reply"]
     assert "向医生咨询" in medical and "每次 4 片" not in medical
+
+
+@pytest.mark.asyncio
+async def test_public_storefront_catalog_links_all_six_carecon_products(settings, monkeypatch):
+    seen_headers = []
+
+    def storefront(req):
+        seen_headers.append((req.headers.get("tenant-id"), req.headers.get("client-type")))
+        assert req.method == "GET" and req.url.path == "/mallapi/goodsspu/page"
+        return httpx.Response(
+            200,
+            json={
+                "code": 0,
+                "data": {
+                    "records": [
+                        {"id": "2126518526471770113", "name": "护肝宝胶囊", "priceDown": "675.0", "priceUp": "675.0"},
+                        {"id": "2126518566615453698", "name": "焕能逆龄胶囊", "priceDown": "698.0", "priceUp": "698.0"},
+                        {"id": "2126518606083854337", "name": "益视宝片", "priceDown": "598.0", "priceUp": "598.0"},
+                        {"id": "2126518657355026434", "name": "悦巢片", "priceDown": "280.0", "priceUp": "280.0"},
+                        {"id": "2126518692977250306", "name": "悦龄焕活胶囊", "priceDown": "515.0", "priceUp": "515.0"},
+                        {
+                            "id": "2126518471274729474",
+                            "name": "儿童钙乐咀嚼片",
+                            "priceDown": "375.0",
+                            "priceUp": "375.0",
+                        },
+                    ]
+                },
+            },
+        )
+
+    http_mock(monkeypatch, storefront)
+    settings.ADVISOR_MALL_PUBLIC_BASE_URL = "https://lkf.h5.mall.qushiyun.com"
+    settings.ADVISOR_MALL_PUBLIC_TENANT_ID = "1919664849819013120"
+    catalog = await advisor.list_products(settings=settings)
+    assert catalog.mall_status == "linked"
+    assert seen_headers == [("1919664849819013120", "H5")]
+    linked = {p.key: (p.mall_spu_id, str(p.price_down)) for p in catalog.products if p.mall_linked}
+    assert linked == {
+        "carecon-fucoxanthin": ("2126518526471770113", "675.0"),
+        "carecon-nad-plus": ("2126518566615453698", "698.0"),
+        "carecon-eye-care": ("2126518606083854337", "598.0"),
+        "carecon-inositol": ("2126518657355026434", "280.0"),
+        "carecon-women-anti-aging": ("2126518692977250306", "515.0"),
+        "carecon-kids-calcium": ("2126518471274729474", "375.0"),
+    }
+

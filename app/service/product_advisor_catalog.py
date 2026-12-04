@@ -23,7 +23,7 @@ CATALOG = (
                        "专利 ZL 202110886878.8 / ZL 202110886892.8", "0 蔗糖/0 酒精/0 重金属/0 过敏原",
                        "资料列有 ISO 9001、ISO 22000、FDA、HACCP、GMP"),
         contraindications="18 岁以下、孕妇及哺乳期妇女、海鲜过敏者不宜。本品不能代替药物。",
-        mall_aliases=("岩藻黄素", "岩藻黄素胶囊", "铠迩康岩藻黄素"),
+        mall_aliases=("岩藻黄素", "岩藻黄素胶囊", "铠迩康岩藻黄素", "护肝宝胶囊"),
     ),
     Product(
         key="carecon-nad-plus", name="CARECON NAD+赋能逆龄胶囊", short_name="NAD+赋能逆龄胶囊",
@@ -36,7 +36,7 @@ CATALOG = (
                        "原资料场景体验：BEAUTY 补充能量焕发神采；ACTIVE 提升能量运动加分；FUN 轻松舒压",
                        "资料列有 FDA、GMP，香港药房线下同售"),
         contraindications="原资料未标注具体禁忌，建议参照常规补充剂。本品不能代替药物。",
-        mall_aliases=("NAD+", "赋能逆龄", "逆龄胶囊"),
+        mall_aliases=("NAD+", "赋能逆龄", "逆龄胶囊", "焕能逆龄胶囊"),
     ),
     Product(
         key="carecon-eye-care", name="CARECON 铠迩康益视宝片", short_name="铠迩康益视宝片",
@@ -50,7 +50,7 @@ CATALOG = (
                        "香港药房线下同售"),
         contraindications="未满 18 岁、孕期和哺乳期不宜。本品不能代替药物。",
         source_discrepancy_notes=("叶黄素与玉米黄质所列毫克数的计量基准未说明，请以实物标签为准。",),
-        mall_aliases=("益视宝", "越橘益视宝", "铠迩康益视宝片"),
+        mall_aliases=("益视宝", "益视宝片", "越橘益视宝", "铠迩康益视宝片"),
     ),
     Product(
         key="carecon-inositol", name="CARECON 超级肌醇片", short_name="超级肌醇片",
@@ -63,7 +63,7 @@ CATALOG = (
         source_claims=("40:1 黄金配比（MYO 肌醇 + DCI 肌醇）",
                        "香港药房线下同售"),
         contraindications="18 岁以下、孕妇、哺乳期妇女、患有妇科疾病的人群不宜。本品不能代替药物。",
-        mall_aliases=("超级肌醇", "肌醇片", "肌醇"),
+        mall_aliases=("超级肌醇", "肌醇片", "肌醇", "悦巢片"),
     ),
     Product(
         key="carecon-women-anti-aging", name="CARECON 女性全面抗衰胶囊", short_name="女性全面抗衰胶囊",
@@ -92,7 +92,7 @@ CATALOG = (
         contraindications="儿童专用营养品，密封置于阴凉干燥处。本品不能代替药物。",
         source_discrepancy_notes=("原资料配料列有「巧克力香精」，同时纯净承诺写有「无香精」，"
                                   "请以实物包装配料表为准。",),
-        mall_aliases=("儿童有机钙", "有机钙咀嚼片", "CARECON儿童有机钙"),
+        mall_aliases=("儿童有机钙", "有机钙咀嚼片", "CARECON儿童有机钙", "儿童钙乐咀嚼片"),
     ),
 )
 

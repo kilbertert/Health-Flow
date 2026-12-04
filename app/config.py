@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     ADVISOR_LLM_MODEL: str = ""
     ADVISOR_MODEL_LABEL: str = ""
     ADVISOR_LLM_TIMEOUT_SECONDS: float = 25.0
+    ADVISOR_MALL_PUBLIC_BASE_URL: str = ""
+    ADVISOR_MALL_PUBLIC_TENANT_ID: str = ""
+    ADVISOR_MALL_PUBLIC_GOODS_PATH: str = "/mallapi/goodsspu/page"
     ADVISOR_MALL_SPU_MAP: str = ""
     ADVISOR_MALL_SPU_MAP_PATH: str = ""
     # 视觉抽取的**输出**预算。报告页要逐行转录观测项、每项还带 bbox 与原文片段，
